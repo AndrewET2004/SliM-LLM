@@ -20,7 +20,7 @@ SliM-LLM implementation of GPTQ
 class SliMGPTQ:
     def __init__(
         self, layer, quantizer, disable_gptq=False, layer_index=0, salient_block=-1, nonsalient_block=-1, 
-        bit_width=2):
+        bit_width=2, binary_mixed=False):
         self.layer = layer
         self.dev = self.layer.weight.device
         W = layer.weight.data.clone()
@@ -38,6 +38,7 @@ class SliMGPTQ:
         self.salient_block = salient_block
         self.nonsalient_block = nonsalient_block
         self.bit_width = bit_width
+        self.binary_mixed = binary_mixed
         self.block_errors = []
         self.block_salience = []
 
@@ -85,7 +86,7 @@ class SliMGPTQ:
         salience_array = np.array(self.block_salience)
         if len(inp.shape) == 3:
             inp = inp.reshape((-1, inp.shape[-1]))
-        error = activation_aware_search(salience_array, new_labels, W, self.columns, blocksize, self.bit_width, inp, out)
+        error = activation_aware_search(salience_array, new_labels, W, self.columns, blocksize, self.bit_width, inp, out, binary_mixed=self.binary_mixed)
         self.block_errors.append(error)
         del W
 
@@ -134,6 +135,13 @@ class SliMGPTQ:
             new_labels = [1] * len(block_salience)
             salience_array = np.array(block_salience)
 
+            if self.binary_mixed:
+                # Override: equal split — top half at high bit, bottom half at low
+                # bit, no middle-bit blocks, preserving bit_width average.
+                n_blocks = len(block_salience)
+                half = n_blocks // 2
+                high_bit_num = half
+                low_bit_num = n_blocks - half
             min_indices = salience_array.argsort()[:low_bit_num]
             max_indices = salience_array.argsort()[-high_bit_num:]
             for i in min_indices:
@@ -145,8 +153,21 @@ class SliMGPTQ:
 
                 zipped = zip(*self.block_errors)
                 average_error = [np.mean(item) for item in zipped]
-                high_bit_num = average_error.index(min(average_error)) + 1
-                low_bit_num = high_bit_num
+
+                if self.binary_mixed:
+                    # In binary mixed mode the search returns a single error value
+                    # (for the equal-split assignment), so we always select it.
+                    high_bit_num = 1
+                    low_bit_num = 1
+                    # Recompute the correct equal-split counts from the actual
+                    # number of blocks in this weight matrix.
+                    n_blocks = sum(1 for _ in range(0, self.columns, blocksize))
+                    half = n_blocks // 2
+                    high_bit_num = half
+                    low_bit_num = n_blocks - half
+                else:
+                    high_bit_num = average_error.index(min(average_error)) + 1
+                    low_bit_num = high_bit_num
 
                 block_salience = []
                 for blocki, col_st in enumerate(range(0, self.columns, blocksize)):
@@ -202,7 +223,14 @@ class SliMGPTQ:
                         block_bit = self.bit_width + 1
                         self.quantizer.sym = False
                     else:
-                        block_bit = self.bit_width
+                        if self.binary_mixed:
+                            # Should not occur in binary mixed mode (all blocks are
+                            # already assigned to high or low), but treat any
+                            # residual label-1 block as the lower bit to avoid
+                            # silently using the forbidden middle bit width.
+                            block_bit = self.bit_width - 1
+                        else:
+                            block_bit = self.bit_width
                         self.quantizer.sym = False
                     block_precision.append(block_bit)
                 # print(str(bit_width) + "-bit")

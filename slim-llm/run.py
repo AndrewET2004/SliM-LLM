@@ -146,7 +146,8 @@ def quant_sequential(model, dataloader, dev, saved_block_precision):
                 layer_index=index,
                 salient_block = args.salient_block,
                 nonsalient_block = args.nonsalient_block,
-                bit_width = int(args.low_quant_method[0])
+                bit_width = int(args.low_quant_method[0]),
+                binary_mixed = args.binary_mixed,
             )
 
         def add_batch(name):
@@ -319,6 +320,16 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--log_wandb", action="store_true", help="Whether to log to wandb."
+    )
+
+    parser.add_argument(
+        "--binary_mixed",
+        action="store_true",
+        help=(
+            "Use only two bit levels (bit_width-1 and bit_width+1) instead of "
+            "three.  For a 3-bit average this means only 2-bit and 4-bit blocks "
+            "with an equal split, eliminating the middle (3-bit) level."
+        ),
     )
 
     parser.add_argument(

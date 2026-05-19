@@ -132,13 +132,27 @@ def block_search(salience_array, new_labels, w, columns, blocksize, bit_width):
     return best_bits
 
 
-def activation_aware_search(salience_array, new_labels, w, columns, blocksize, bit_width, activation_in, activation_out):
+def activation_aware_search(salience_array, new_labels, w, columns, blocksize, bit_width, activation_in, activation_out, binary_mixed=False):
+    """Search for the best mixed-precision block assignment.
+
+    When ``binary_mixed`` is True only two bit levels are used: ``bit_width - 1``
+    (low) and ``bit_width + 1`` (high).  To keep the average equal to
+    ``bit_width``, exactly half the blocks are assigned to each level.  The
+    error for this single equal-split assignment is returned so that the caller
+    can select it as the unique optimum.
+
+    When ``binary_mixed`` is False (default) the original three-level search is
+    performed, iterating over partial high/low assignments and leaving the
+    remaining blocks at the middle bit width.
+    """
 
     max_round = salience_array.shape[0] // 2
 
     errors = []
-    search_bits = []
-    for i in range(1, max_round):
+    if binary_mixed:
+        # Only one candidate: equal split — top half at high bit, bottom half at
+        # low bit, no middle-bit blocks.
+        i = max_round
         tmp = torch.zeros_like(w)
         min_indices = salience_array.argsort()[:i]
         max_indices = salience_array.argsort()[-i:]
@@ -149,19 +163,40 @@ def activation_aware_search(salience_array, new_labels, w, columns, blocksize, b
             tmp_bits[j] = 2
         for blocki, col_st in enumerate(range(0, columns, blocksize)):
             col_ed = min(col_st + blocksize, columns)
-            st = col_st
-            ed = col_ed
             if tmp_bits[blocki] == 0:
                 block_bit = bit_width - 1
-            elif tmp_bits[blocki] == 2:
-                block_bit = bit_width + 1
             else:
-                block_bit = bit_width
-            search_bits.append(block_bit)
-            tmp[:, st:ed] = block_quantize(w[:, st:ed], bit_width=block_bit)
-        
-        error = kl_div(activation_in@tmp.T, activation_out)
+                block_bit = bit_width + 1
+            tmp[:, col_st:col_ed] = block_quantize(w[:, col_st:col_ed], bit_width=block_bit)
+        error = kl_div(activation_in @ tmp.T, activation_out)
         errors.append(error.item())
+    else:
+        search_bits = []
+        for i in range(1, max_round):
+            tmp = torch.zeros_like(w)
+            min_indices = salience_array.argsort()[:i]
+            max_indices = salience_array.argsort()[-i:]
+            tmp_bits = new_labels.copy()
+            for j in min_indices:
+                tmp_bits[j] = 0
+            for j in max_indices:
+                tmp_bits[j] = 2
+            for blocki, col_st in enumerate(range(0, columns, blocksize)):
+                col_ed = min(col_st + blocksize, columns)
+                st = col_st
+                ed = col_ed
+                if tmp_bits[blocki] == 0:
+                    block_bit = bit_width - 1
+                elif tmp_bits[blocki] == 2:
+                    block_bit = bit_width + 1
+                else:
+                    block_bit = bit_width
+                search_bits.append(block_bit)
+                tmp[:, st:ed] = block_quantize(w[:, st:ed], bit_width=block_bit)
+            
+            error = kl_div(activation_in@tmp.T, activation_out)
+            errors.append(error.item())
+            search_bits = []
 
     return errors
 
